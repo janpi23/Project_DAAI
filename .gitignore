@@ -21,7 +21,8 @@ datasets/
 outputs/
 checkpoints/
 results/
-models/
+models/*
+!models/Baselines_2D/
 *.pth
 *.pt
 *.ckpt
