@@ -20,6 +20,8 @@ data/
 datasets/
 outputs/
 checkpoints/
+results/
+models/
 *.pth
 *.pt
 *.ckpt

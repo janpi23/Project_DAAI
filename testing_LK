@@ -1,0 +1,168 @@
+import pickle
+import os
+from pathlib import Path
+import sys
+from matplotlib import pyplot as plt
+import torch
+import cv2
+from metrics_2D import metrics_2D
+import numpy as np
+from save_vid import save_tracking_video
+import time
+
+
+PROJECT_ROOT = Path(__file__).resolve().parent
+TAPVID_PATH = PROJECT_ROOT / "data" / "TAPVid" / "tapvid_davis.pkl"
+BASELINES_2D_REPO = os.path.join(PROJECT_ROOT, "models", "Baselines_2D")
+# Add project root to Python path
+sys.path.insert(0, str(PROJECT_ROOT))
+
+with open(TAPVID_PATH, "rb") as f:
+    dataset = pickle.load(f)
+
+print(f"Dataset loaded successfully")
+
+#importing the LK algorithm :
+
+from models.Baselines_2D.LK import lucas_kanade
+print(f"Model loaded successfully")
+
+
+# Select the i th video from dataset:
+video_name = list(dataset.keys())[2]
+
+# Obtain the data of that video :
+
+video_data = dataset[video_name]
+points=video_data["points"]
+occlusion=video_data["occluded"]
+video=video_data["video"]
+
+# Points visibles à la première frame
+visible_mask = dataset[video_name]["occluded"][:, 0] == False
+
+# Coordonnées des points visibles à la première frame
+query_points = dataset[video_name]["points"][visible_mask, 0, :]
+occlusion_gt = dataset[video_name]["occluded"][visible_mask, :]
+gt_tracks= points[visible_mask, :, :]
+
+H, W = video.shape[1:3]
+query_points[..., 0] *= W
+query_points[..., 1] *= H
+print(f"query_points: {query_points}")
+
+start_time = time.perf_counter()
+
+# Running the Lucas-Kanade algorithm on the video with the query points
+pred_tracks, pred_visibility=lucas_kanade(video,query_points,win_size=(21, 21),max_level=10,max_iterations=30,epsilon=0.01)
+
+end_time = time.perf_counter()
+execution_time = end_time - start_time
+
+print(f"Execution time: {execution_time:.4f} seconds")
+
+#Post processing of the outputs
+occlusion_estimated=~pred_visibility
+pred_tracks = np.transpose(pred_tracks, (1, 0, 2))
+occlusion_estimated = np.transpose(occlusion_estimated, (1, 0))
+
+# ============================================================
+# Visualization : Ground Truth vs Lucas-Kanade predictions
+# ============================================================
+
+# Frame to visualize
+frame_idx = 2 # Change this value (0 to T-1)
+
+# Original image
+frame = video[frame_idx].copy()
+
+# Convert RGB to BGR if necessary for OpenCV
+# Matplotlib expects RGB
+if frame.dtype != "uint8":
+    frame = frame.astype("uint8")
+
+# Create figure
+plt.figure(figsize=(14, 9))
+plt.imshow(frame)
+
+# Rescale coordinates from [0,1] to pixel coordinates
+
+gt_tracks[..., 0] *= W
+gt_tracks[..., 1] *= H
+
+#pred_tracks[..., 0] *= W
+#pred_tracks[..., 1] *= H
+
+# Ground Truth positions
+gt_x = gt_tracks[:, frame_idx, 0]
+gt_y = gt_tracks[:, frame_idx, 1]
+
+# LK predicted positions
+pred_x = pred_tracks[:, frame_idx, 0]
+pred_y = pred_tracks[:, frame_idx, 1]
+
+# Visibility masks
+gt_visible = ~occlusion_gt[:, frame_idx]
+pred_visible= ~occlusion_estimated[:, frame_idx]
+
+
+# Plot Ground Truth
+plt.scatter(
+    gt_x[gt_visible],
+    gt_y[gt_visible],
+    c="lime",
+    s=25,
+    label="Ground Truth",
+    marker="o",
+    edgecolors="black",
+    linewidths=0.4
+)
+
+# Plot LK predictions
+plt.scatter(
+    pred_x[pred_visible],
+    pred_y[pred_visible],
+    c="red",
+    s=25,
+    label="LK Predictions",
+    marker="o",
+    edgecolors="black",
+    linewidths=0.4
+)
+
+# Plot lines between GT and predictions for visible points
+common_visible = gt_visible & pred_visible
+
+for i in range(len(query_points)):
+    if common_visible[i]:
+        plt.plot(
+            [gt_x[i], pred_x[i]],
+            [gt_y[i], pred_y[i]],
+            color="cyan",
+            linewidth=0.8,
+            alpha=0.7
+        )
+
+plt.title(f"Lucas-Kanade Tracking - Video: {video_name} - Frame: {frame_idx}")
+plt.legend(loc="upper right")
+plt.axis("off")
+plt.tight_layout()
+plt.show()
+
+
+metrics = metrics_2D(gt_tracks, pred_tracks, occlusion_gt, occlusion_estimated)
+
+print(f"Metrics for video {video_name}:")
+print(f"Occlusion Accuracy: {metrics[0]}")
+print(f"Position Accuracy: {metrics[1]}")
+print(f"Average Jaccard Index: {metrics[2]}")
+
+save_tracking_video(
+    video=video,
+    points_gt=gt_tracks,
+    points_pred=pred_tracks,
+    output_path="results/LK_tracking.mp4",
+    occlusion_gt=occlusion_gt,
+    occlusion_pred=occlusion_estimated,
+    fps=10)
+
