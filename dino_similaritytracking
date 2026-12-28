@@ -1,0 +1,129 @@
+
+import numpy as np
+import torch
+import torch.nn.functional as F
+
+
+def dinov3_feature_similarity_tracking(
+    features,
+    query_points,
+    original_size,
+    resized_size=(480, 848),
+    patch_size=16
+):
+    """
+    DINOv3 feature-similarity matching.
+
+    The initial feature descriptor remains fixed during tracking.
+
+    Parameters
+    ----------
+    features : torch.Tensor
+        DINOv3 features, shape (T, Hp, Wp, D).
+
+    query_points : np.ndarray or torch.Tensor
+        Initial query coordinates, shape (N, 2), in pixels (x, y).
+
+    original_size : tuple
+        Original video size (H, W).
+
+    resized_size : tuple
+        Image size used for DINOv3 feature extraction (H, W).
+
+    patch_size : int
+        DINOv3 patch size.
+
+    Returns
+    -------
+    pred_tracks : np.ndarray
+        Predicted tracks, shape (N, T, 2), in original pixel coordinates.
+
+    similarity_scores : np.ndarray
+        Maximum cosine similarity for each point and frame,
+        shape (N, T).
+    """
+
+    # Convert inputs to tensors
+    if not isinstance(features, torch.Tensor):
+        features = torch.as_tensor(features)
+
+    query_points = torch.as_tensor(
+        query_points, dtype=torch.float32
+    )
+
+    features = features.float()
+
+    T, Hp, Wp, D = features.shape
+    N = query_points.shape[0]
+
+    H_orig, W_orig = original_size
+    H_resized, W_resized = resized_size
+
+    # Normalize descriptors for cosine similarity
+    features = F.normalize(features, p=2, dim=-1)
+
+    # Convert initial query coordinates to resized image coordinates
+    scale_x = W_resized / W_orig
+    scale_y = H_resized / H_orig
+
+    query_x = query_points[:, 0] * scale_x
+    query_y = query_points[:, 1] * scale_y
+
+    # Convert coordinates to patch indices
+    query_patch_x = torch.floor(
+        query_x / patch_size
+    ).long().clamp(0, Wp - 1)
+
+    query_patch_y = torch.floor(
+        query_y / patch_size
+    ).long().clamp(0, Hp - 1)
+
+    # Extract initial reference descriptors
+    reference_features = features[
+        0,
+        query_patch_y,
+        query_patch_x
+    ]  # (N, D)
+
+    # Prepare outputs
+    pred_tracks = np.zeros((N, T, 2), dtype=np.float32)
+    similarity_scores = np.zeros((N, T), dtype=np.float32)
+
+    # Keep exact initial query positions
+    pred_tracks[:, 0, :] = query_points.cpu().numpy()
+    similarity_scores[:, 0] = 1.0
+
+    # Flatten spatial feature grid
+    for t in range(1, T):
+
+        frame_features = features[t].reshape(-1, D)
+
+        # Compute cosine similarity with fixed initial descriptors
+        similarities = reference_features @ frame_features.T
+        # Shape: (N, Hp * Wp)
+
+        # Find best matching patch for each point
+        best_indices = similarities.argmax(dim=1)
+
+        best_scores = similarities[
+            torch.arange(N), best_indices
+        ]
+
+        # Convert flattened indices to 2D patch coordinates
+        patch_y = best_indices // Wp
+        patch_x = best_indices % Wp
+
+        # Convert patch centers to resized image coordinates
+        x_resized = (patch_x.float() + 0.5) * patch_size
+        y_resized = (patch_y.float() + 0.5) * patch_size
+
+        # Convert to original image coordinates
+        x_original = x_resized / scale_x
+        y_original = y_resized / scale_y
+
+        pred_tracks[:, t, 0] = x_original.cpu().numpy()
+        pred_tracks[:, t, 1] = y_original.cpu().numpy()
+
+        similarity_scores[:, t] = best_scores.cpu().numpy()
+
+    return pred_tracks, similarity_scores
